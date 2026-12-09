@@ -14,7 +14,8 @@ async function render({ id, tex, display }) {
   try {
     MathJax.texReset();
     const node = await MathJax.tex2svgPromise(tex, { display });
-    const svgs = node.querySelectorAll('svg');
+    // top-level pieces only: some constructs (\enclose, \cancel…) contain nested <svg>s
+    const svgs = [...node.children].filter((c) => c.tagName.toLowerCase() === 'svg');
     if (!svgs.length) throw new Error('No output');
     // never silently keep only part of the equation
     if (svgs.length > 1) throw new Error('The equation was split into several pieces');

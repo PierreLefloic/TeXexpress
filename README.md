@@ -5,7 +5,8 @@ PowerPoint, Affinity Designer, Keynote, Word and other apps. No LaTeX installati
 equations are rendered with [MathJax](https://www.mathjax.org/), bundled with the app.
 
 - **Copy SVG** pastes into PowerPoint as an editable vector graphic at the exact size
-  (a 20 pt equation matches 20 pt text), and into Affinity Designer as a group of curves.
+  (a 20 pt equation matches 20 pt text), and into Affinity Designer as one group of vector
+  curves at its true size.
 - **Copy PDF** gives a tightly cropped vector PDF; **Copy PNG** a transparent high-DPI image.
 - **Drag** the preview onto an app or a folder to drop an `.svg` file.
 - Four math fonts, each for a purpose: Computer Modern (LaTeX's default), Palatino (theses
@@ -51,10 +52,11 @@ pushing a tag such as `v0.2.0` also publishes a release.
 
 - `src/renderer/mathjax-frame.html` – one hidden page per font running MathJax (TeX → SVG,
   no network access).
-- `src/renderer/svgtools.js` – converts MathJax output to an SVG sized in points, plus the
-  Affinity variant (content wrapped in a nested `<svg>` so Affinity pastes a group, not a layer).
-- `src/main/clipboard.js` – puts several named formats on the clipboard at once:
-  `image/svg+xml` for Office, `image/x-inkscape-svg` / `Scalable Vector Graphics` for Affinity.
+- `src/renderer/svgtools.js` – converts MathJax output to an SVG sized in points.
+- `src/main/clipboard.js` – puts several formats on the clipboard at once: the SVG data
+  (`image/svg+xml`, read by Office) and, on Windows, an EMF (read by Affinity, which places it
+  at its physical size).
+- `src/main/emf.js` – draws the equation's outlines (from `SvgTools.toShapes`) into that EMF.
   Windows uses `user32` through [koffi](https://koffi.dev/); macOS uses `NSPasteboard` through
   JavaScript for Automation.
 - `src/main/main.js` – window, PDF export (Chromium's PDF printer), drag-out, save dialogs.

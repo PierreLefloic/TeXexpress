@@ -15,7 +15,6 @@ const DEFAULTS = {
   padding: 1,
   macros: '% Your own macros, one per line, e.g.\n% \\newcommand{\\R}{\\mathbb{R}}\n',
   pngDpi: 600,
-  affinityPpi: 0,
   previewBg: 'light',
   zoom: 'fit',
   onTop: false,

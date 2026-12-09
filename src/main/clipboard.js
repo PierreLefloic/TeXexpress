@@ -57,7 +57,11 @@ async function winWrite(items) {
   await openClipboardWithRetry(api);
   try {
     api.EmptyClipboard();
-    for (const { format, data } of items) {
+    for (const { format, data, handle } of items) {
+      if (handle) { // a ready-made GDI handle (e.g. an EMF): the clipboard takes ownership
+        api.SetClipboardData(winFormatId(format), handle);
+        continue;
+      }
       const h = api.GlobalAlloc(GMEM_MOVEABLE, data.length);
       if (!h) throw new Error('Out of memory');
       const p = api.GlobalLock(h);
@@ -121,15 +125,18 @@ async function writeFormats(items) {
   throw new Error('Image clipboard export is only supported on Windows and macOS.');
 }
 
+/**
+ * Put a file on the clipboard (like Ctrl+C in Explorer/Finder) together with `extra` formats.
+ */
 async function writeFile(filePath, extra = []) {
   if (process.platform === 'win32') {
     const effect = Buffer.alloc(4);
     effect.writeUInt32LE(1, 0); // DROPEFFECT_COPY
-    return winWrite([
+    const file = [
       { format: CF_HDROP, data: winDropFiles([filePath]) },
       { format: 'Preferred DropEffect', data: effect },
-      ...extra,
-    ]);
+    ];
+    return winWrite([...file, ...extra]);
   }
   if (process.platform === 'darwin') return macWrite(extra, [filePath]);
   throw new Error('Unsupported platform');

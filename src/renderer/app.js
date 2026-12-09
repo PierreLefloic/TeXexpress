@@ -198,9 +198,20 @@ function findTex(text, tex, from, hi) {
   for (let i = text.indexOf(tex, from); i >= 0 && i + tex.length <= hi; i = text.indexOf(tex, i + 1)) {
     if (insideCommandName(text, i)) continue;
     if (endsWithCommand && /[A-Za-z]/.test(text[i + tex.length] || '')) continue;
-    return i;
+    return { start: i, end: i + tex.length };
   }
-  return -1;
+  // MathJax sometimes records the source with spaces removed (e.g. "r^ 2" → "r^2"):
+  // retry allowing whitespace between the characters
+  if (tex.length > 1) {
+    const esc = (ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp([...tex].map(esc).join('\\s*'), 'g');
+    re.lastIndex = from;
+    for (let m = re.exec(text); m && m.index + m[0].length <= hi; m = re.exec(text)) {
+      if (insideCommandName(text, m.index)) { re.lastIndex = m.index + 1; continue; }
+      return { start: m.index, end: m.index + m[0].length };
+    }
+  }
+  return null;
 }
 
 function buildSourceMap() {
@@ -211,17 +222,28 @@ function buildSourceMap() {
   const text = R.src;
   const childrenOf = (el) => [...el.querySelectorAll('[data-latex]')]
     .filter((c) => c.parentElement.closest('[data-latex]') === el);
+  const root = svg.querySelector('[data-mml-node="math"]') || svg;
+  // The whole input as MathJax saw it. With Bold on it is "\boldsymbol{…}", and MathJax gives
+  // that same tag to the *last* part of the equation instead of the part's own source.
+  const rootTex = (root.getAttribute('data-latex') || '').trim();
   function assign(el, lo, hi) {
     let pos = lo;
     for (const c of childrenOf(el)) {
       const tex = (c.getAttribute('data-latex') || '').trim();
-      let start = -1;
-      if (tex) {
-        start = findTex(text, tex, pos, hi);
-        if (start < 0) start = findTex(text, tex, lo, hi); // out-of-order children (x_i^2)
+      let found = null;
+      if (tex && tex === rootTex && el !== root) {
+        found = null; // a wrapper (e.g. bold) tag on a nested element: can't be placed
+      } else if (tex && tex === rootTex) {
+        // last part of a wrapped equation: it covers the rest of the text
+        let s = pos, e = hi;
+        while (s < e && /\s/.test(text[s])) s++;
+        while (e > s && /\s/.test(text[e - 1])) e--;
+        if (e > s) found = { start: s, end: e };
+      } else if (tex) {
+        found = findTex(text, tex, pos, hi) || findTex(text, tex, lo, hi); // out-of-order children (x_i^2)
       }
-      if (start >= 0) {
-        const end = start + tex.length;
+      if (found) {
+        const { start, end } = found;
         if (c.getAttribute('data-mml-node') !== 'mrow' || end - start < hi - lo) parts.push({ el: c, start, end });
         pos = Math.max(pos, end);
         assign(c, start, end);
@@ -230,7 +252,6 @@ function buildSourceMap() {
       }
     }
   }
-  const root = svg.querySelector('[data-mml-node="math"]') || svg;
   assign(root, 0, text.length);
 }
 
@@ -377,8 +398,10 @@ async function guard(fn) {
 function copySvg() {
   return guard(async () => {
     if (!(await ready())) return;
-    const scale = S.affinityPpi ? S.affinityPpi / 72 : 1;
-    await api.copySvg({ svg: R.built.svg, affinitySvg: SvgTools.affinityVariant(R.built, R.name, scale) });
+    const info = await api.info();
+    await api.copySvg({ svg: R.built.svg,
+      // vector outlines for the EMF that Affinity pastes (Windows only)
+      shapes: info.platform === 'win32' ? SvgTools.toShapes(R.built.svg, R.built.widthPt, R.built.heightPt) : null });
     done(`SVG copied · paste with ${MOD}+V`);
   });
 }
@@ -700,10 +723,7 @@ function openSettings() {
     <textarea class="textarea" id="set-macros" spellcheck="false"></textarea>
     <h3>Export</h3>
     <div class="form-row"><span>PNG resolution</span>
-      <button class="select" id="set-dpi" style="min-width:160px"><span class="select-value"></span><i class="chev"></i></button></div>
-    <div class="form-row"><span>Affinity paste size</span>
-      <button class="select" id="set-aff" style="min-width:260px"><span class="select-value"></span><i class="chev"></i></button>
-      <div class="desc">Affinity maps 1 SVG unit to 1 document pixel. Pick your document's resolution to paste at the true pt size.</div></div>`;
+      <button class="select" id="set-dpi" style="min-width:160px"><span class="select-value"></span><i class="chev"></i></button></div>`;
   const foot = document.createElement('div');
   foot.style.display = 'contents';
   foot.innerHTML = `<span class="muted">Settings are saved automatically.</span><div class="spacer"></div>
@@ -727,14 +747,6 @@ function openSettings() {
   dpiBtn.onclick = () => UI.menu(dpiBtn, [150, 300, 600, 1200].map((d) => ({
     label: `${d} dpi`, checked: d === S.pngDpi, hint: d === 600 ? 'default' : '', action: () => { save({ pngDpi: d }); showDpi(); },
   })), { checks: true });
-
-  const affBtn = body.querySelector('#set-aff');
-  const affLabel = (p) => (p ? `Match a ${p} ppi document` : '1 pt = 1 px (Affinity default)');
-  const showAff = () => { affBtn.querySelector('.select-value').textContent = affLabel(S.affinityPpi); };
-  showAff();
-  affBtn.onclick = () => UI.menu(affBtn, [0, 72, 96, 150, 300].map((p) => ({
-    label: affLabel(p), checked: p === S.affinityPpi, action: () => { save({ affinityPpi: p }); showAff(); },
-  })), { checks: true });
 }
 
 // =============================================================== help
@@ -751,19 +763,18 @@ function openHelp() {
     ${row('Find in LaTeX', 'Hover a part of the preview to see its LaTeX highlighted, and the other way round. Click a part to select its LaTeX.')}
     <h3><span class="num">2</span>Choose the look</h3>
     ${row('Toolbar', 'Font, size, colour, bold, mode and padding.')}
-    ${row('Fonts', 'Computer Modern matches LaTeX documents, Palatino suits theses and books, Times matches most journals, Fira Sans fits slides.')}
+    ${row('Fonts', 'Computer Modern is the default for LaTeX documents, Palatino suits theses and books, Times matches most journals and Fira Sans is great for slides.')}
     ${row('Size', 'A 20 pt equation matches 20 pt text in PowerPoint.')}
     <h3><span class="num">3</span>Put it in your document</h3>
-    ${row('PowerPoint', `Copy SVG, then ${MOD}+V. To edit the shapes: right-click → Convert to Shape.`)}
-    ${row('Affinity', `Copy SVG, then ${MOD}+V. It arrives as a group of curves.`)}
-    ${row('PDF', 'Copy PDF for apps that prefer PDF.')}
-    ${row('Other apps', 'Copy PNG gives a transparent image.')}
-    ${row('Drag', 'Drag the preview onto an app or a folder to drop an .svg file.')}
+    ${row('Drag', 'Drag the preview onto an app or a folder to drop an .svg file. Dragging always selects the best svg export structure for the target app.')}
+    ${row('PowerPoint', `Prefer SVG for the best quality.`)}
+    ${row('Affinity', `Prefer SVG for the best quality.`)}
+    ${row('LaTeX documents', 'Prefer PDF for the best quality. You can also use the LaTeX source directly.')}
     <h3>Good to know</h3>
     ${row('History', 'Every equation you copy. Click to reuse it; hover to pin ★ or remove it.')}
     ${row('More', 'Save as SVG, PDF or PNG, or copy the LaTeX source.')}
-    ${row('Settings', 'Theme, your own macros, PNG resolution, Affinity paste size.')}
-    ${row('Pin', 'The pin in the title bar keeps the window above other apps.')}
+    ${row('Settings', 'Theme, your own macros, PNG resolution.')}
+    ${row('Pin', 'The pin in the title bar keeps the window above other apps. Useful when dragging equations into another app.')}
     <h3>Keyboard shortcuts</h3>
     <div class="kbd-row">
       <div>Copy SVG <span><kbd>${MOD}</kbd> <kbd>Shift</kbd> <kbd>C</kbd></span></div>
@@ -883,8 +894,7 @@ $('#btn-copy-png').addEventListener('click', copyPng);
   $('#btn-help').innerHTML = Icons.icon('help');
   document.querySelectorAll('.ic[data-ic]').forEach((el) => { el.innerHTML = Icons.icon(el.dataset.ic); });
   $('.search-icon').innerHTML = Icons.icon('search');
-  $('#editor-hint').textContent = `Type LaTeX math · ${MOD}+Enter to render`;
-  $('#btn-copy-svg').dataset.tip = `For PowerPoint and Affinity · ${MOD}+Shift+C`;
+  $('#btn-copy-svg').dataset.tip = `Vector SVG · ${MOD}+Shift+C`;
   $('#btn-copy-pdf').dataset.tip = `Vector PDF · ${MOD}+Shift+D`;
   $('#btn-copy-png').dataset.tip = `Transparent image · ${MOD}+Shift+B`;
 
@@ -899,6 +909,7 @@ $('#btn-copy-png').addEventListener('click', copyPng);
   $('#btn-bold').classList.toggle('on', !!S.bold);
   $('#btn-bold').dataset.tip = `Bold · ${MOD}+B`;
   UI.segmented($('#seg-mode'), S.mode, (v) => { save({ mode: v }); scheduleRender(0); });
+  if (S.previewBg !== 'light' && S.previewBg !== 'dark') S.previewBg = 'light'; // "grid" was removed
   bgSeg = UI.segmented($('#seg-bg'), S.previewBg, (v) => setBg(v));
   setBg(S.previewBg);
   setPin(!!S.onTop);

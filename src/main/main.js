@@ -178,26 +178,26 @@ nativeTheme.on('updated', () => {
 });
 
 /**
- * Copy SVG. PowerPoint/Office read "image/svg+xml" (and honour pt units). Affinity reads
- * "image/x-inkscape-svg" / "Scalable Vector Graphics" and gets a variant whose content
- * is wrapped in a nested <svg> so it pastes as a single group.
+ * Copy SVG.
+ *  - "image/svg+xml": PowerPoint/Office paste it as an editable vector graphic at the pt size.
+ *  - EMF (Windows): Affinity Designer pastes it as one group of vector curves at its real
+ *    physical size (it maps SVG/PDF clipboard data to document pixels, and ignores files).
+ * The SVG comes first so apps that read both (PowerPoint) prefer it.
  */
-ipcMain.handle('copy:svg', async (_e, { svg, affinitySvg }) => {
-  const ppt = Buffer.from(svg, 'utf8');
-  const aff = Buffer.from(affinitySvg, 'utf8');
+ipcMain.handle('copy:svg', async (_e, { svg, shapes }) => {
+  const data = Buffer.from(svg, 'utf8');
   if (isWin) {
-    await clip.writeFormats([
-      { format: 'image/svg+xml', data: ppt },
-      { format: 'image/x-inkscape-svg', data: aff },
-      { format: 'Scalable Vector Graphics', data: aff },
-    ]);
+    const items = [{ format: 'image/svg+xml', data }];
+    if (shapes) {
+      try {
+        items.push({ format: 14 /* CF_ENHMETAFILE */, handle: require('./emf').makeEmf(shapes) });
+      } catch (e) {
+        console.error('EMF export failed', e); // the SVG alone still works for PowerPoint
+      }
+    }
+    await clip.writeFormats(items);
   } else if (isMac) {
-    await clip.writeFormats([
-      { format: 'public.svg-image', data: ppt },
-      { format: 'image/svg+xml', data: ppt },
-      { format: 'image/x-inkscape-svg', data: aff },
-      { format: 'Scalable Vector Graphics', data: aff },
-    ]);
+    await clip.writeFormats([{ format: 'public.svg-image', data }, { format: 'image/svg+xml', data }]);
   } else {
     clipboard.writeText(svg);
   }
